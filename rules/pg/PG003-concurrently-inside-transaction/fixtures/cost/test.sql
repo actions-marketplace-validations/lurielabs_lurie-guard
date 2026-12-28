@@ -40,3 +40,14 @@ REINDEX INDEX CONCURRENTLY orders_pkey;
 -- The fixtures' exact forms, as top-level statements (outside any transaction block, they work).
 DROP INDEX CONCURRENTLY orders_created_at_idx;
 CREATE INDEX CONCURRENTLY "orders_created_at_idx" ON "orders"("created_at");
+
+-- The goose fixture: goose runs each migration in a transaction unless it
+-- says `-- +goose NO TRANSACTION`, so its CONCURRENTLY fails the same way.
+CREATE TABLE users (id bigint PRIMARY KEY, display_name text);
+INSERT INTO users SELECT g, 'user ' || g FROM generate_series(1, 1000) g;
+SELECT assert_error('CREATE INDEX CONCURRENTLY users_display_name_idx ON users (display_name)',
+  '25001', 'goose: CREATE INDEX CONCURRENTLY in a migration with a transaction');
+CREATE INDEX CONCURRENTLY users_display_name_idx ON users (display_name);
+SELECT assert_error('DROP INDEX CONCURRENTLY users_display_name_idx',
+  '25001', 'goose: DROP INDEX CONCURRENTLY in a migration with a transaction');
+DROP INDEX CONCURRENTLY users_display_name_idx;

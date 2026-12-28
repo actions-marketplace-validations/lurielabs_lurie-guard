@@ -152,7 +152,11 @@ if [ -z "$action_desc" ] || [ ${#action_desc} -ge 125 ]; then
 fi
 
 # The generated rules index is current.
-node scripts/gen-rules-index.mjs --check >/dev/null || fail "rules index" "src/generated is stale; run npm run gen:rules"
+if [ ! -d node_modules ]; then
+  fail "rules index" "node_modules is missing; run npm ci first"
+else
+  node scripts/gen-rules-index.mjs --check >/dev/null || fail "rules index" "src/generated is stale; run npm run gen:rules"
+fi
 
 if [ "$errors" -gt 0 ]; then
   echo "$errors problem(s) found"

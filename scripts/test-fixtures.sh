@@ -12,6 +12,27 @@
 # Slow (two containers, ~1 minute each); weekly and on demand, not on every push.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+
+# Test databases carry this label and are removed with their data volume
+# (-v): a database image declares a volume that `docker rm -f` alone leaves
+# behind. The owner label names this script, so the next run removes the
+# containers of a run that was killed (running or not), and never those of a
+# run still alive.
+label=lurie.test=1
+host=$(hostname 2>/dev/null || echo unknown)
+for id in $(docker ps -aq --filter "label=$label"); do
+  owner=$(docker inspect -f '{{index .Config.Labels "lurie.owner"}}' "$id" 2>/dev/null)
+  if [ -n "$owner" ]; then
+    # Owned by a script on this host that is still running: leave it.
+    [ "${owner%:*}" = "$host" ] && kill -0 "${owner##*:}" 2>/dev/null && continue
+  else
+    # No owner label (an older run): remove it only once it has stopped.
+    [ -n "$(docker ps -q --filter id="$id" --filter status=running)" ] && continue
+  fi
+  docker rm -f -v "$id" >/dev/null 2>&1
+done
+started=()
+trap 'for c in ${started[@]+"${started[@]}"}; do docker rm -f -v "$c" >/dev/null 2>&1; done' EXIT
 export MSYS_NO_PATHCONV=1
 
 PG_VERSIONS=${PG_VERSIONS-"15 18"}
@@ -59,9 +80,10 @@ wait_for() {
 
 for v in $PG_VERSIONS; do
   c=lurieguard-pg-$v-$run_id
-  docker rm -f "$c" >/dev/null 2>&1
-  docker run -d --name "$c" -e POSTGRES_PASSWORD=lurieguard "postgres:$v" -c shared_preload_libraries=pg_stat_statements >/dev/null
-  wait_for "$c" docker exec "$c" psql -U postgres -h 127.0.0.1 -c 'select 1' || { errors=$((errors + 1)); continue; }
+  docker rm -f -v "$c" >/dev/null 2>&1
+  docker run -d --label "$label" --label "lurie.owner=$host:$$" --name "$c" -e POSTGRES_PASSWORD=lurieguard "postgres:$v" -c shared_preload_libraries=pg_stat_statements >/dev/null
+  started+=("$c")
+  wait_for "$c" docker exec "$c" psql -U postgres -h 127.0.0.1 -c 'select 1' || { errors=$((errors + 1)); docker rm -f -v "$c" >/dev/null 2>&1; continue; }
   for dir in "${cost_tests[@]}"; do
     db=cost_$RANDOM$RANDOM
     docker exec "$c" createdb -U postgres "$db"
@@ -73,7 +95,7 @@ for v in $PG_VERSIONS; do
     fi
     docker exec "$c" dropdb -U postgres "$db" >/dev/null 2>&1
   done
-  docker rm -f "$c" >/dev/null
+  docker rm -f -v "$c" >/dev/null
 done
 
 if [ "$errors" -gt 0 ]; then
